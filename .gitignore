@@ -11,6 +11,7 @@ wheels/
 
 # 生成物(可由脚本重建)
 models/rebot_arm_raw.xml
-models/throw.gif
+*.gif
 *.png
+*.npz
 MUJOCO_LOG.TXT

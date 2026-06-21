@@ -5,6 +5,7 @@ description = "离弦 (Lixian): reBot Arm B601-DM 动态抛掷研究 — 出手�
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
+    "crocoddyl>=3.2.1",
     "mujoco>=3.9.0",
     "numpy>=2.2.6",
     "rebotarm-control-py",

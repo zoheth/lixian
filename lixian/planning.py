@@ -24,6 +24,7 @@ BALL = 0.057
 TAU_MAX = np.array([27., 27., 27., 7., 7., 7.])
 VLIM0 = np.array([5., 5., 5., 3., 3., 3.])
 FREE = [1, 2]   # 平面内俯仰关节 J2,J3(0-based); 其余关节锁 0 保证纯矢状面运动
+Z_CLEAR = 0.08  # 挥臂全程末端离地最小高度(m): 留出球半径+余量, 防爪子穿地
 
 _model = load_dynamics_model()
 _eid = _model.getFrameId("end_link")
@@ -85,6 +86,15 @@ def torque_ok(q_rel, qd_rel, vlim):
     return best
 
 
+def floor_min_z(q_wind, qd_rel, T, n=15):
+    """constant-accel 挥臂全程末端的最低世界 z。用于地面碰撞约束。"""
+    zmin = np.inf
+    for frac in np.linspace(0, 1, n):
+        q = q_wind + 0.5 * qd_rel * T * frac**2
+        zmin = min(zmin, fk_jac(q)[0][2])
+    return zmin
+
+
 def plan_throw(bin_x=1.2, vlim_scale=1.0):
     """选一个'落点世界x 最接近 bin_x'的可行投掷。返回轨迹参数 dict 或 None。"""
     vlim = VLIM0 * vlim_scale
@@ -102,6 +112,8 @@ def plan_throw(bin_x=1.2, vlim_scale=1.0):
                 continue
             ratio, T, q_wind = torque_ok(q_rel, qd, vlim)
             if ratio > 1.0:
+                continue
+            if floor_min_z(q_wind, qd, T) < Z_CLEAR:   # 拒绝挥臂穿地的轨迹
                 continue
             R = ball_range(p_rel[2], s * d)
             land_x = p_rel[0] + R

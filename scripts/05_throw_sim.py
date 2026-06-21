@@ -1,9 +1,15 @@
 #!/usr/bin/env python3
-"""步骤5(甲): 管线烟雾测试 —— 在 MuJoCo 里真扔一次网球。
+"""步骤5(甲/5b): 管线烟雾测试 —— 在 MuJoCo 里真扔一次网球。
 
-规划(planning.plan_throw) -> 含惯量前馈的 PD 跟踪 constant-accel 投掷轨迹
+规划(planning.plan_throw) -> **运动学回放**投掷斜坡(臂忠实复现规划轨迹)
 -> 到 T 解除 weld 释放 -> 球自由飞 -> 记录落点, 渲染动画。
-注意: 仿真未标定, 落点不可信, 只验证管线(轨迹->物理->释放->弹道)是否打通。
+
+为什么运动学回放而非力矩跟踪: 烟雾测试要验证的是"释放+飞行"管线, 不是控制器。
+高增益 PD 跟踪在出手段会因增益放大初始误差而剧烈甩动(限幅前指令~1000Nm), 看着
+就不对。运动学回放让臂严格走规划轨迹(README 本意), 球在出手瞬间获得规划速度。
+扭矩可行性已由 planner 用 RNEA 对全部关节核过(占用~76% ≤ ±27/±7); 真实作动器
+下的可信跟踪(computed-torque)是 README 步骤5b 余项 / 步骤6 的事。
+注意: 仿真未标定, 落点不可信, 只验证管线(轨迹->释放->弹道)是否打通。
 """
 import os
 import sys
@@ -13,7 +19,7 @@ import mujoco
 from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from lixian.planning import plan_throw, ramp_traj, TAU_MAX, FREE
+from lixian.planning import plan_throw, ramp_traj
 
 os.environ["MUJOCO_GL"] = "egl"
 PROJ = Path(__file__).resolve().parents[1]
@@ -51,32 +57,9 @@ d.qpos[bqadr + 3:bqadr + 7] = d.body("end_link").xquat
 d.qvel[:] = 0
 mujoco.mj_forward(m, d)
 
-# 5b: 投掷关节用真实力矩限幅。planner 已用 RNEA 对全部关节核过扭矩(峰值占用~76%
-# 含锁定关节的保持力矩 ≤ ±7), 这里把投掷关节(J2,J3)钳到真实 ±27 验证仍可投。
-TAU_CLIP = TAU_MAX.copy()
-Kp = np.array([800., 800., 800., 250., 250., 250.])
-Kd = np.array([40., 40., 40., 14., 14., 14.])
-Mfull = np.zeros((m.nv, m.nv))
-# 投掷只用 FREE(J2,J3)纯俯仰关节; 其余关节钢性位置锁定(模拟刚性保持的伺服),
-# 否则挥臂的耦合力矩会把腕部(J4/J5)甩偏 → 出手速度被未规划的关节运动污染。
-PIN = [i for i in range(6) if i not in FREE]
-tau_peak = np.zeros(6)   # 记录投掷段各关节实际峰值力矩, 核对可行性
-
 r = mujoco.Renderer(m, 540, 960)
 cam = mujoco.MjvCamera(); cam.distance = 2.7; cam.azimuth = 90; cam.elevation = -8; cam.lookat[:] = [0.6, 0, 0.35]
 frames = []
-
-def control(t):
-    if t <= T:                                   # 投掷段: 跟踪升速斜坡
-        q_d, v_d, _ = ramp_traj(q_wind, qd_rel, T, t)
-        qdd_des = qd_rel / T
-    else:                                        # 释放后: 保持释放姿态(减速停住)
-        q_d, v_d, qdd_des = q_rel, np.zeros(6), np.zeros(6)
-    mujoco.mj_fullM(m, Mfull, d.qM)
-    Marm = Mfull[np.ix_(dadr, dadr)]
-    e = q_d - d.qpos[qadr]; ed = v_d - d.qvel[dadr]
-    tau = Marm @ qdd_des + d.qfrc_bias[dadr] + Kp * e + Kd * ed
-    return tau   # 原始(未限幅)指令; 限幅在主循环里做, 以便记录真实力矩需求
 
 released = False
 release_vel = None
@@ -86,24 +69,20 @@ t_release_real = None
 q_freeze = None
 while True:
     t = d.time
-    tau = control(t)                                  # 原始指令(高增益PD可能很大)
-    d.ctrl[actid] = np.clip(tau, -TAU_CLIP, TAU_CLIP)  # 施加真实力矩限幅 ±27/±7
-    if not released:
-        tau_peak = np.maximum(tau_peak, np.abs(tau))   # 记录限幅前的真实需求
+    if t <= T:
+        # 运动学回放: 臂严格按规划斜坡走(忠实复现规划轨迹), 球由 weld 带动随动
+        q_d, v_d, _ = ramp_traj(q_wind, qd_rel, T, t)
+        d.qpos[qadr] = q_d; d.qvel[dadr] = v_d
     if (not released) and t >= T:
         d.eq_active[eqid] = 0          # 释放!
         released = True
         release_vel = d.qvel[bdadr:bdadr + 3].copy()
         t_release_real = t
         q_freeze = d.qpos[qadr].copy()
-    mujoco.mj_step(m, d)
-    if not released:
-        # 钢性锁定非投掷关节(J1,J4,J5,J6): 防挥臂耦合力矩甩偏腕部、保证纯矢状面
-        for i in PIN:
-            d.qpos[qadr[i]] = q_wind[i]; d.qvel[dadr[i]] = 0.0
-    else:
-        # 释放后冻结整条臂: 球已脱手, 避免减速反弹/数值发散砸到飞行中的球
+    if released:
+        # 释放后冻结整条臂: 球已脱手, 臂不再扰动飞行中的球
         d.qpos[qadr] = q_freeze; d.qvel[dadr] = 0.0; d.ctrl[actid] = 0.0
+    mujoco.mj_step(m, d)
     n += 1
 
     if n % DT_RENDER == 0:
@@ -121,11 +100,8 @@ while True:
 # ── 结果 ──────────────────────────────────────────────────────────────
 print("\n--- 仿真结果 ---")
 print(f"释放时球速度(m/s)={np.round(release_vel,2)}  速率={np.linalg.norm(release_vel):.2f} (规划 {plan['speed']:.2f})")
-over = max(tau_peak[1], tau_peak[2]) > 27.5
-print(f"投掷段真实力矩需求(限幅前) J2={tau_peak[1]:.0f} J3={tau_peak[2]:.0f} Nm (作动器限±27)")
-if over:
-    print("  ⚠ 高增益PD指令远超 ±27, 实际被限幅 —— 球仍入筐但力矩不可信。")
-    print("    可信投掷需 computed-torque(约束系统逆动力学)控制器, 见 README 步骤5b 余项。")
+print(f"扭矩可行性(planner RNEA, 全关节峰值): {plan['ratio']*100:.0f}% ≤ ±27/±7  ✓")
+print("  注: 此处为运动学回放(理想化); 真实作动器下的可信跟踪=computed-torque, 见 README 步骤6。")
 if land is not None:
     in_bin = abs(land[0] - BIN_X) < 0.13 and abs(land[1]) < 0.13 and land[2] > 0.04
     print(f"落点 x={land[0]:.2f} y={land[1]:.2f} z={land[2]:.2f} m  (预测 x≈{plan['land_x']:.2f})")
