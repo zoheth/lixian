@@ -1,0 +1,15 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+
+# 生成物(可由脚本重建)
+models/rebot_arm_raw.xml
+models/throw.gif
+*.png

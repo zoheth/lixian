@@ -1,0 +1,41 @@
+<mujoco model="rebot_toss_scene">
+  <include file="rebot_arm.xml"/>
+
+  <statistic center="0.4 0 0.3" extent="1.8"/>
+  <visual>
+    <global azimuth="130" elevation="-20" offwidth="1280" offheight="960"/>
+    <quality shadowsize="4096"/>
+  </visual>
+
+  <asset>
+    <texture type="skybox" builtin="gradient" rgb1="0.3 0.5 0.7" rgb2="0 0 0" width="512" height="512"/>
+    <texture name="grid" type="2d" builtin="checker" rgb1="0.2 0.3 0.4" rgb2="0.1 0.15 0.2"
+             width="512" height="512" mark="edge" markrgb="0.8 0.8 0.8"/>
+    <material name="grid" texture="grid" texrepeat="5 5" reflectance="0.1"/>
+    <material name="ball_mat" rgba="0.75 0.95 0.15 1"/>
+    <material name="bin_mat" rgba="0.55 0.45 0.35 1"/>
+  </asset>
+
+  <worldbody>
+    <light name="top" pos="0.4 0 2.5" dir="0 0 -1" directional="true"/>
+    <geom name="floor" type="plane" size="3 3 0.05" material="grid"/>
+
+    <body name="ball" pos="0.2903 0.0000 0.1917">
+      <freejoint name="ball_free"/>
+      <geom name="ball" type="sphere" size="0.033" mass="0.057"
+            material="ball_mat" friction="0.8 0.01 0.0001"/>
+    </body>
+
+    <body name="bin" pos="1.2 0 0">
+      <geom name="bin_base" type="box" size="0.13 0.13 0.008" pos="0 0 0.008" material="bin_mat"/>
+      <geom name="bin_xp" type="box" size="0.008 0.13 0.08" pos="0.13 0 0.08" material="bin_mat"/>
+      <geom name="bin_xn" type="box" size="0.008 0.13 0.08" pos="-0.13 0 0.08" material="bin_mat"/>
+      <geom name="bin_yp" type="box" size="0.13 0.008 0.08" pos="0 0.13 0.08" material="bin_mat"/>
+      <geom name="bin_yn" type="box" size="0.13 0.008 0.08" pos="0 -0.13 0.08" material="bin_mat"/>
+    </body>
+  </worldbody>
+
+  <equality>
+    <weld name="grasp" body1="ball" body2="end_link" solref="0.004 1" solimp="0.99 0.9999 0.0001"/>
+  </equality>
+</mujoco>

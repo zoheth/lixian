@@ -1,0 +1,15 @@
+[project]
+name = "lixian"
+version = "0.1.0"
+description = "离弦 (Lixian): reBot Arm B601-DM 动态抛掷研究 — 出手即失控,胜负在那一刻"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "mujoco>=3.9.0",
+    "numpy>=2.2.6",
+    "rebotarm-control-py",
+    "scipy>=1.15.3",
+]
+
+[tool.uv.sources]
+rebotarm-control-py = { path = "../reBotArm_control_py", editable = true }
