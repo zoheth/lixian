@@ -13,3 +13,4 @@ wheels/
 models/rebot_arm_raw.xml
 models/throw.gif
 *.png
+MUJOCO_LOG.TXT

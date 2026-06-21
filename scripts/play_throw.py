@@ -16,7 +16,7 @@ import mujoco
 import mujoco.viewer
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from lixian.planning import plan_throw, ramp_traj
+from lixian.planning import plan_throw, ramp_traj, FREE
 
 PROJ = Path(__file__).resolve().parents[1]
 BIN_X = 1.2
@@ -41,6 +41,7 @@ Kp = np.array([800., 800., 800., 250., 250., 250.])
 Kd = np.array([40., 40., 40., 14., 14., 14.])
 SMOKE_TAU = np.full(6, 400.0)
 Mfull = np.zeros((m.nv, m.nv))
+PIN = [i for i in range(6) if i not in FREE]   # 非投掷关节钢性锁定
 
 
 def reset():
@@ -73,12 +74,19 @@ with mujoco.viewer.launch_passive(m, d) as viewer:
     t0 = time.time()
     cycle_start = d.time
     released = False
+    q_freeze = None
     while viewer.is_running():
         tt = d.time - cycle_start
         d.ctrl[actid] = control(tt)
         if (not released) and tt >= T:
             d.eq_active[eqid] = 0; released = True
+            q_freeze = d.qpos[qadr].copy()
         mujoco.mj_step(m, d)
+        if not released:
+            for i in PIN:                         # 锁定非投掷关节, 保证纯矢状面挥臂
+                d.qpos[qadr[i]] = q_wind[i]; d.qvel[dadr[i]] = 0.0
+        else:
+            d.qpos[qadr] = q_freeze; d.qvel[dadr] = 0.0; d.ctrl[actid] = 0.0  # 释放后冻结臂
         viewer.sync()
         # 实时节奏
         time.sleep(max(0, d.time - (time.time() - t0)))

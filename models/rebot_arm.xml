@@ -1,5 +1,5 @@
 <mujoco model="reBot-DevArm_fixend">
-  <compiler angle="radian" meshdir="/home/x/dev/rebot-toss/models/assets/"/>
+  <compiler angle="radian" meshdir="assets/"/>
   <option timestep="0.002" integrator="implicitfast" gravity="0 0 -9.81"/>
   <default>
     <joint damping="0.1" armature="0.01"/>

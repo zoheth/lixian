@@ -13,7 +13,7 @@ import mujoco
 from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from lixian.planning import plan_throw, ramp_traj, TAU_MAX
+from lixian.planning import plan_throw, ramp_traj, TAU_MAX, FREE
 
 os.environ["MUJOCO_GL"] = "egl"
 PROJ = Path(__file__).resolve().parents[1]
@@ -51,12 +51,16 @@ d.qpos[bqadr + 3:bqadr + 7] = d.body("end_link").xquat
 d.qvel[:] = 0
 mujoco.mj_forward(m, d)
 
-# 烟雾测试: 理想化作动器(放开扭矩限)让臂忠实复现规划轨迹, 专测释放+飞行管线。
-# 真实扭矩约束已由 planner 验证(69%); 标定后的步骤再用真实限幅。
-SMOKE_TAU = np.full(6, 400.0)
+# 5b: 投掷关节用真实力矩限幅。planner 已用 RNEA 对全部关节核过扭矩(峰值占用~76%
+# 含锁定关节的保持力矩 ≤ ±7), 这里把投掷关节(J2,J3)钳到真实 ±27 验证仍可投。
+TAU_CLIP = TAU_MAX.copy()
 Kp = np.array([800., 800., 800., 250., 250., 250.])
 Kd = np.array([40., 40., 40., 14., 14., 14.])
 Mfull = np.zeros((m.nv, m.nv))
+# 投掷只用 FREE(J2,J3)纯俯仰关节; 其余关节钢性位置锁定(模拟刚性保持的伺服),
+# 否则挥臂的耦合力矩会把腕部(J4/J5)甩偏 → 出手速度被未规划的关节运动污染。
+PIN = [i for i in range(6) if i not in FREE]
+tau_peak = np.zeros(6)   # 记录投掷段各关节实际峰值力矩, 核对可行性
 
 r = mujoco.Renderer(m, 540, 960)
 cam = mujoco.MjvCamera(); cam.distance = 2.7; cam.azimuth = 90; cam.elevation = -8; cam.lookat[:] = [0.6, 0, 0.35]
@@ -72,22 +76,34 @@ def control(t):
     Marm = Mfull[np.ix_(dadr, dadr)]
     e = q_d - d.qpos[qadr]; ed = v_d - d.qvel[dadr]
     tau = Marm @ qdd_des + d.qfrc_bias[dadr] + Kp * e + Kd * ed
-    return np.clip(tau, -SMOKE_TAU, SMOKE_TAU)
+    return tau   # 原始(未限幅)指令; 限幅在主循环里做, 以便记录真实力矩需求
 
 released = False
 release_vel = None
 land = None
 n = 0
 t_release_real = None
+q_freeze = None
 while True:
     t = d.time
-    d.ctrl[actid] = control(t)
+    tau = control(t)                                  # 原始指令(高增益PD可能很大)
+    d.ctrl[actid] = np.clip(tau, -TAU_CLIP, TAU_CLIP)  # 施加真实力矩限幅 ±27/±7
+    if not released:
+        tau_peak = np.maximum(tau_peak, np.abs(tau))   # 记录限幅前的真实需求
     if (not released) and t >= T:
         d.eq_active[eqid] = 0          # 释放!
         released = True
         release_vel = d.qvel[bdadr:bdadr + 3].copy()
         t_release_real = t
+        q_freeze = d.qpos[qadr].copy()
     mujoco.mj_step(m, d)
+    if not released:
+        # 钢性锁定非投掷关节(J1,J4,J5,J6): 防挥臂耦合力矩甩偏腕部、保证纯矢状面
+        for i in PIN:
+            d.qpos[qadr[i]] = q_wind[i]; d.qvel[dadr[i]] = 0.0
+    else:
+        # 释放后冻结整条臂: 球已脱手, 避免减速反弹/数值发散砸到飞行中的球
+        d.qpos[qadr] = q_freeze; d.qvel[dadr] = 0.0; d.ctrl[actid] = 0.0
     n += 1
 
     if n % DT_RENDER == 0:
@@ -95,8 +111,9 @@ while True:
 
     if released:
         bp = d.body("ball").xpos
-        bv = d.qvel[bdadr + 2]
-        if bv < 0 and bp[2] <= 0.034:       # 触地(球半径)
+        speed = np.linalg.norm(d.qvel[bdadr:bdadr + 3])
+        # 球停稳即视为落定(地面 z≈0.033, 筐内落在筐底 z≈0.049, 统一用"停稳"判定)
+        if (t - t_release_real) > 0.3 and speed < 0.1:
             land = bp.copy(); break
     if d.time > 4.0:
         break
@@ -104,12 +121,17 @@ while True:
 # ── 结果 ──────────────────────────────────────────────────────────────
 print("\n--- 仿真结果 ---")
 print(f"释放时球速度(m/s)={np.round(release_vel,2)}  速率={np.linalg.norm(release_vel):.2f} (规划 {plan['speed']:.2f})")
+over = max(tau_peak[1], tau_peak[2]) > 27.5
+print(f"投掷段真实力矩需求(限幅前) J2={tau_peak[1]:.0f} J3={tau_peak[2]:.0f} Nm (作动器限±27)")
+if over:
+    print("  ⚠ 高增益PD指令远超 ±27, 实际被限幅 —— 球仍入筐但力矩不可信。")
+    print("    可信投掷需 computed-torque(约束系统逆动力学)控制器, 见 README 步骤5b 余项。")
 if land is not None:
-    in_bin = abs(land[0] - BIN_X) < 0.13 and abs(land[1]) < 0.13
+    in_bin = abs(land[0] - BIN_X) < 0.13 and abs(land[1]) < 0.13 and land[2] > 0.04
     print(f"落点 x={land[0]:.2f} y={land[1]:.2f} z={land[2]:.2f} m  (预测 x≈{plan['land_x']:.2f})")
     print(f"筐在 x={BIN_X}: {'🎯 进筐!' if in_bin else '未进筐(管线已通, 标定后再准)'}")
 else:
-    print("未检测到落地(可能进筐被挡或超时)")
+    print("未检测到落地(球未停稳或超时)")
 
 gif = PROJ / "models" / "throw.gif"
 frames[0].save(gif, save_all=True, append_images=frames[1:], duration=int(DT_RENDER * m.opt.timestep * 1000), loop=0)

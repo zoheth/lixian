@@ -1,6 +1,16 @@
 """抛掷规划: 弹道 + 雅可比速度分配 + 扭矩可行性(网球)。
 
-复用 Pinocchio(经 reBotArm_control_py)。投掷限定在矢状面(+x,+z)。
+复用 Pinocchio(经 reBotArm_control_py)。投掷**严格限定在矢状面(x-z)**。
+
+为什么只用 J2,J3:
+经验证(Jacobian 的 world-y 行), 在 J1=J4=J6=0 的姿态下, 只有 J2、J3 这两个
+纯俯仰关节对球产生**零侧向(y)速度**; J1(基座旋转)与 J5 都会带出 y 速度。
+旧版 LP 用全部 6 关节并靠 J1 抵消 J5 的侧向分量——这种"多关节脆弱抵消"一旦
+遇到 PD 跟踪误差就泄漏成侧偏。现在改为:
+  1) 只允许 J2,J3 运动(纯俯仰 → 几何上保证整条轨迹严格在 x-z 平面);
+  2) 直接在 2D(x,z)里做速度分配, 丢掉 y 行, 避免 2-DOF 精确匹配 3D 方向时的
+     数值刀刃(满秩 3x3 只有平凡解 s=0)导致的"假不可行"。
+
 constant-accel 升速斜坡 q_wind --> q_rel(v: 0->qd_rel), 与扭矩可行性自洽。
 """
 import numpy as np
@@ -13,6 +23,7 @@ G = 9.81
 BALL = 0.057
 TAU_MAX = np.array([27., 27., 27., 7., 7., 7.])
 VLIM0 = np.array([5., 5., 5., 3., 3., 3.])
+FREE = [1, 2]   # 平面内俯仰关节 J2,J3(0-based); 其余关节锁 0 保证纯矢状面运动
 
 _model = load_dynamics_model()
 _eid = _model.getFrameId("end_link")
@@ -32,11 +43,22 @@ def fk_jac(q):
 
 
 def max_speed_in_dir(Jv, d, vlim):
-    c = np.r_[np.zeros(NV), -1.0]
-    A_eq = np.c_[Jv, -d.reshape(3, 1)]
-    bounds = [(-vlim[i], vlim[i]) for i in range(NV)] + [(0, None)]
-    sol = linprog(c, A_eq=A_eq, b_eq=np.zeros(3), bounds=bounds)
-    return (sol.x[-1], sol.x[:NV]) if sol.success else (0.0, np.zeros(NV))
+    """在矢状面方向 d(单位向量, d[1]==0)上最大化出手速率。
+
+    只用 FREE 关节、只约束 x-z 两行(y 由几何保证为 0)。返回 (s, 全量 qd)。
+    """
+    Jf = Jv[np.ix_([0, 2], FREE)]            # 2x2: (x,z) 行 × (J2,J3) 列
+    d2 = np.array([d[0], d[2]])
+    nf = len(FREE)
+    c = np.r_[np.zeros(nf), -1.0]
+    A_eq = np.c_[Jf, -d2.reshape(2, 1)]
+    bounds = [(-vlim[i], vlim[i]) for i in FREE] + [(0, None)]
+    sol = linprog(c, A_eq=A_eq, b_eq=np.zeros(2), bounds=bounds)
+    if not sol.success:
+        return 0.0, np.zeros(NV)
+    qd = np.zeros(NV)
+    qd[FREE] = sol.x[:nf]
+    return sol.x[-1], qd
 
 
 def ball_range(pz, v):
@@ -66,14 +88,14 @@ def torque_ok(q_rel, qd_rel, vlim):
 def plan_throw(bin_x=1.2, vlim_scale=1.0):
     """选一个'落点世界x 最接近 bin_x'的可行投掷。返回轨迹参数 dict 或 None。"""
     vlim = VLIM0 * vlim_scale
-    poses = [np.array([0., j2, j3, 0., j5, 0.])
-             for j2 in np.linspace(-2.6, -0.3, 8)
-             for j3 in np.linspace(-2.6, -0.3, 9)
-             for j5 in np.linspace(-1.0, 1.0, 3)]
+    # 只扫 J2,J3(纯俯仰); J1=J4=J5=J6=0 锁死 → 整条轨迹严格在矢状面
+    poses = [np.array([0., j2, j3, 0., 0., 0.])
+             for j2 in np.linspace(-2.6, -0.3, 12)
+             for j3 in np.linspace(-2.6, -0.3, 13)]
     best = None
     for q_rel in poses:
         p_rel, Jv = fk_jac(q_rel)
-        for th in np.radians(np.linspace(15, 80, 12)):
+        for th in np.radians(np.linspace(15, 80, 14)):
             d = np.array([np.cos(th), 0.0, np.sin(th)])
             s, qd = max_speed_in_dir(Jv, d, vlim)
             if s <= 1e-3:
